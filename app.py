@@ -1,9 +1,10 @@
 from flask import Flask, render_template_string, request, jsonify, send_from_directory
 import chess, chess.engine
-import os, math
+import math
+
+from engine_config import find_stockfish
 
 app = Flask(__name__)
-ENGINE_PATH = os.path.join("stockfish_engine", "stockfish", "stockfish-windows-x86-64-avx2.exe")
 
 def calculate_accuracy(diff):
     return round(100 * math.exp(-0.35 * max(0, diff)), 1)
@@ -22,34 +23,38 @@ def serve_static(filename):
 
 @app.route('/analyze', methods=['POST'])
 def analyze():
-    data = request.json
-    board = chess.Board(data.get('fen'))
-    prev_eval = data.get('prev_eval', 0.3)
-    
-    with chess.engine.SimpleEngine.popen_uci(ENGINE_PATH) as engine:
-        analysis = engine.analyse(board, chess.engine.Limit(time=0.8), multipv=1)
-        top = analysis[0]
-        curr_score = top["score"].white().score(mate_score=10000) / 100
-        
-        diff = (prev_eval - curr_score) if board.turn == chess.BLACK else (curr_score - prev_eval)
-        
-        label = "Best"
-        if diff > 2.0: label = "Blunder"
-        elif diff > 0.8: label = "Mistake"
-        
-        # Determine Opening Name (Simulated for speed, in real app use an opening book)
-        # Using a simple check for standard start.
-        opening = "Custom Position"
-        if data.get('fen') == chess.STARTING_FEN: opening = "Starting Position"
-        
-        return jsonify({
-            'score': curr_score,
-            'label': label,
-            'accuracy': calculate_accuracy(diff),
-            'best_from': chess.square_name(top["pv"][0].from_square),
-            'best_to': chess.square_name(top["pv"][0].to_square),
-            'opening': opening
-        })
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get('fen'), str):
+        return jsonify(error="A FEN string is required."), 400
+    try:
+        board = chess.Board(data['fen'])
+        prev_eval = float(data.get('prev_eval', 0.3))
+        if not board.is_valid() or not math.isfinite(prev_eval):
+            raise ValueError
+    except (TypeError, ValueError):
+        return jsonify(error="Invalid chess position or prior evaluation."), 400
+
+    try:
+        with chess.engine.SimpleEngine.popen_uci(find_stockfish()) as engine:
+            top = engine.analyse(board, chess.engine.Limit(time=0.8))
+    except FileNotFoundError:
+        return jsonify(error="Stockfish is unavailable. Install it and configure STOCKFISH_PATH (see README)."), 503
+    except (OSError, chess.engine.EngineError):
+        return jsonify(error="Stockfish could not analyze the position."), 503
+
+    curr_score = top["score"].white().score(mate_score=10000) / 100
+    diff = (prev_eval - curr_score) if board.turn == chess.BLACK else (curr_score - prev_eval)
+    label = "Blunder" if diff > 2.0 else "Mistake" if diff > 0.8 else "Best"
+    move = next(iter(top.get("pv", [])), None)
+    return jsonify(
+        score=curr_score,
+        label=label,
+        accuracy=calculate_accuracy(diff),
+        best_from=chess.square_name(move.from_square) if move else None,
+        best_to=chess.square_name(move.to_square) if move else None,
+        opening="Starting Position" if board.fen() == chess.STARTING_FEN else "Custom Position",
+    )
+
 
 HOME_HTML = """
 <!DOCTYPE html>
@@ -84,9 +89,8 @@ HOME_HTML = """
     <div class="container">
         <h1>Pro Chess Review</h1>
         <p>Master your game with professional analysis</p>
-        <a href="/analyze_ui?mode=learn" class="btn">Learn Openings</a>
-        <a href="/analyze_ui" class="btn btn-secondary">Analyze Custom Position</a>
-        <a href="#" class="btn btn-secondary" onclick="alert('Export functionality available inside analysis mode!')">Export Game</a>
+        <a href="/analyze_ui" class="btn">Open Analysis Board</a>
+
     </div>
 </body>
 </html>
@@ -127,7 +131,7 @@ PRO_UI_HTML = """
         <div class="side-panel">
             <div class="nav-header">
                 <button class="nav-btn" onclick="window.location.href='/'">Home</button>
-                <button class="nav-btn" onclick="exportGame()">Export FEN/PNG</button>
+                <button class="nav-btn" onclick="exportGame()">Copy FEN / PGN</button>
             </div>
             
             <div class="acc-text" id="game-acc">100% Accuracy</div>
@@ -221,8 +225,10 @@ PRO_UI_HTML = """
                 contentType: 'application/json',
                 data: JSON.stringify({ fen: game.fen(), prev_eval: evalHistory[evalHistory.length-1] }),
                 success: function(data) {
-                    $(`.square-${data.best_from}`).addClass('highlight-best');
-                    $(`.square-${data.best_to}`).addClass('highlight-best');
+                    if (data.best_from && data.best_to) {
+                        $(`.square-${data.best_from}`).addClass('highlight-best');
+                        $(`.square-${data.best_to}`).addClass('highlight-best');
+                    }
                     if (data.accuracy) { moveCount++; totalAcc += data.accuracy; $('#game-acc').text((totalAcc / moveCount).toFixed(1) + "% Accuracy"); }
                     $('#status-label').text(data.label);
                     $('#eval-score').text("Eval: " + data.score.toFixed(2));
@@ -230,7 +236,11 @@ PRO_UI_HTML = """
                     evalHistory.push(data.score);
                     
                     // Update History List (Simple)
-                    $('#history-list').html(game.pgn().replace(/\\d+\\./g, '<br><b>$&</b>')); 
+                    $('#history-list').html(game.pgn().replace(/\\d+\\./g, '<br><b>$('#history-list').html(game.pgn().replace(/\\d+\\./g, '<br><b>$&</b>')); 
+                }</b>'));
+                },
+                error: function(xhr) {
+                    $('#status-label').text(xhr.responseJSON?.error || 'Analysis unavailable');
                 }
             });
         }
@@ -274,4 +284,4 @@ PRO_UI_HTML = """
 """
 
 if __name__ == '__main__':
-    app.run(host='0.0.0.0', port=5000)
+    app.run(host='127.0.0.1', port=5000)
