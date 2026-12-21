@@ -1,13 +1,12 @@
 import chess
 import chess.engine
 import requests
-import os
+from engine_config import find_stockfish
 import matplotlib.pyplot as plt
 from requests.exceptions import RequestException
 
 # 1. SECURE CONFIGURATION 
 # Hardcode the path or use a verified directory to prevent OS Injection
-ENGINE_PATH = os.path.join("stockfish_engine", "stockfish", "stockfish-windows-x86-64-avx2.exe")
 
 def get_master_data(fen):
     """Fetches Grandmaster statistics with robust error handling """
@@ -40,14 +39,10 @@ def save_eval_graph(eval_history):
         print(f"\n>> Graph Error: {e}")
 
 def run_master_analysis():
-    if not os.path.exists(ENGINE_PATH):
-        print(f"Error: Engine not found at {ENGINE_PATH}")
-        return
-
     # 2. CONTEXT MANAGER 
     # Use 'with' to ensure the process is killed even if the script crashes
     try:
-        with chess.engine.SimpleEngine.popen_uci(ENGINE_PATH) as engine:
+        with chess.engine.SimpleEngine.popen_uci(find_stockfish()) as engine:
             board = chess.Board()
             eval_history = [0.3] # Starting position eval
             
